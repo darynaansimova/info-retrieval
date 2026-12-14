@@ -1,5 +1,8 @@
 package pr_1;
 
+import utils.ParserFactory;
+import utils.Saveable;
+
 import java.io.*;
 import java.nio.file.*;
 import java.util.*;
@@ -86,7 +89,7 @@ public class DictionaryManager implements Saveable {
 
     public static void main(String[] args) throws Exception {
         DictionaryManager dm = new DictionaryManager();
-        File folder = new File("C:\\Users\\Admin\\Documents\\test_data_pr1");
+        File folder = new File("C:\\Users\\Admin\\Documents\\test_data_pr7");
 
         dm.buildDictionary(Objects.requireNonNull(folder.listFiles()));
         dm.storeAsText("res.txt");

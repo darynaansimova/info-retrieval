@@ -2,16 +2,17 @@ package pr_2;
 
 import java.io.File;
 import java.util.*;
-import java.util.stream.Collectors;
 
 public class BooleanSearch {
 
-    private final InvertedIndex index;
+    private final Map<String, BitSet> incidenceMatrix;
+    private final Map<String, ArrayList<Integer>> invertedIndex;
     private final int totalDocs;
 
-    public BooleanSearch(InvertedIndex index) {
-        this.index = index;
-        this.totalDocs = index.getFileCount();
+    public BooleanSearch(Map<String, BitSet> incidenceMatrix, Map<String, ArrayList<Integer>> invertedIndex, int totalDocs) {
+        this.incidenceMatrix = incidenceMatrix;
+        this.invertedIndex = invertedIndex;
+        this.totalDocs = totalDocs;
     }
 
     public BitSet evaluateMatrix(String query) {
@@ -29,72 +30,58 @@ public class BooleanSearch {
                 } else {
                     BitSet right = stack.pop();
                     BitSet left = stack.pop();
-                    if (token.equals("AND")) left.and(right);
-                    else left.or(right);
+
+                    if (token.equals("AND")) {
+                        left.and(right);
+                    } else {
+                        left.or(right);
+                    }
                     stack.push(left);
                 }
             } else {
-                InvertedIndex.WordData data = index.getMasterIndex().get(token);
-                stack.push(data != null ? (BitSet) data.getIncidence().clone() : new BitSet(totalDocs));
+                BitSet data = incidenceMatrix.get(token);
+                stack.push(data != null ? (BitSet) data.clone() : new BitSet(totalDocs));
             }
         }
-        return stack.pop();
+        return stack.isEmpty() ? new BitSet() : stack.pop();
     }
 
-    public List<Integer> evaluateInvertedIndex(String query) {
+    public Set<Integer> evaluateInvertedIndex(String query) {
         List<String> rpn = infixToRPN(tokenize(query));
-        Stack<List<Integer>> stack = new Stack<>();
+        Stack<Set<Integer>> stack = new Stack<>();
 
         for (String token : rpn) {
             if (isOperator(token)) {
                 if (token.equals("NOT")) {
-                    stack.push(notPostings(stack.pop()));
+                    Set<Integer> op = stack.pop();
+                    Set<Integer> res = new HashSet<>();
+                    for (int i = 0; i < totalDocs; i++) res.add(i);
+                    res.removeAll(op);
+                    stack.push(res);
                 } else {
-                    List<Integer> right = stack.pop();
-                    List<Integer> left = stack.pop();
-                    stack.push(token.equals("AND") ? intersect(left, right) : union(left, right));
+                    Set<Integer> right = stack.pop();
+                    Set<Integer> left = stack.pop();
+
+                    if (token.equals("AND")) {
+                        left.retainAll(right);
+                    } else {
+                        left.addAll(right);
+                    }
+                    stack.push(left);
                 }
             } else {
-                InvertedIndex.WordData data = index.getMasterIndex().get(token);
-                List<Integer> ids = (data == null) ? new ArrayList<>() :
-                        data.getPostings().stream().map(InvertedIndex.Posting::getDocId).collect(Collectors.toList());
-                stack.push(ids);
+                ArrayList<Integer> data = invertedIndex.get(token);
+                stack.push(data != null ? new HashSet<>(data) : new HashSet<>());
             }
         }
-        return stack.pop();
-    }
-
-    private List<Integer> intersect(List<Integer> p1, List<Integer> p2) {
-        List<Integer> res = new ArrayList<>();
-        int i = 0, j = 0;
-        while (i < p1.size() && j < p2.size()) {
-            if (p1.get(i).equals(p2.get(j))) { res.add(p1.get(i)); i++; j++; }
-            else if (p1.get(i) < p2.get(j)) i++;
-            else j++;
-        }
-        return res;
-    }
-
-    private List<Integer> union(List<Integer> p1, List<Integer> p2) {
-        TreeSet<Integer> set = new TreeSet<>(p1);
-        set.addAll(p2);
-        return new ArrayList<>(set);
-    }
-
-    private List<Integer> notPostings(List<Integer> p) {
-        List<Integer> res = new ArrayList<>();
-        Set<Integer> excluded = new HashSet<>(p);
-        for (int i = 0; i < totalDocs; i++) {
-            if (!excluded.contains(i)) res.add(i);
-        }
-        return res;
+        return stack.isEmpty() ? new HashSet<>() : stack.pop();
     }
 
     private List<String> tokenize(String query) {
         return Arrays.asList(query.replace("(", " ( ").replace(")", " ) ").trim().split("\\s+"));
     }
 
-    //reverse polish notation
+    // Converts standard query (Infix) to Reverse Polish Notation (RPN) using the Shunting-yard algorithm
     private List<String> infixToRPN(List<String> tokens) {
         List<String> output = new ArrayList<>();
         Stack<String> stack = new Stack<>();
@@ -102,14 +89,19 @@ public class BooleanSearch {
 
         for (String t : tokens) {
             String u = t.toUpperCase();
-            if (u.equals("(")) stack.push(u);
-            else if (u.equals(")")) {
-                while (!stack.peek().equals("(")) output.add(stack.pop());
-                stack.pop();
-            } else if (prec.containsKey(u)) {
-                while (!stack.isEmpty() && prec.get(stack.peek()) >= prec.get(u)) output.add(stack.pop());
+            if (u.equals("(")) {
                 stack.push(u);
-            } else output.add(t.toLowerCase());
+            } else if (u.equals(")")) {
+                while (!stack.isEmpty() && !stack.peek().equals("(")) output.add(stack.pop());
+                if (!stack.isEmpty()) stack.pop();
+            } else if (prec.containsKey(u)) {
+                while (!stack.isEmpty() && prec.getOrDefault(stack.peek(), -1) >= prec.get(u)) {
+                    output.add(stack.pop());
+                }
+                stack.push(u);
+            } else {
+                output.add(t.toLowerCase());
+            }
         }
         while (!stack.isEmpty()) output.add(stack.pop());
         return output;
@@ -121,23 +113,54 @@ public class BooleanSearch {
 
     public static void main(String[] args) throws Exception {
         File folder = new File("C:\\Users\\Admin\\Documents\\test_data_pr1");
-        InvertedIndex ii = new InvertedIndex(Arrays.asList(Objects.requireNonNull(folder.listFiles())));
+        File[] fileArray = folder.listFiles();
+        if (fileArray == null) {
+            System.err.println("Directory not found!");
+            return;
+        }
+        List<File> files = Arrays.asList(fileArray);
 
-        BooleanSearch searcher = new BooleanSearch(ii);
-        String query = "(apple OR orange) AND NOT banana";
+        System.out.println("Building dictionaries... Please wait.");
+        IncidenceMatrix matrixBuilder = new IncidenceMatrix(files);
+        InvertedIndex indexBuilder = new InvertedIndex(files);
+        int totalDocs = files.size();
 
-        // Matrix Comparison
-        long start = System.nanoTime();
-        BitSet matrixRes = searcher.evaluateMatrix(query);
-        long timeMatrix = System.nanoTime() - start;
+        BooleanSearch searcher = new BooleanSearch(matrixBuilder.getMatrix(), indexBuilder.getIndex(), totalDocs);
+        Scanner scanner = new Scanner(System.in);
 
-        // Inverted Index Comparison
-        start = System.nanoTime();
-        List<Integer> indexRes = searcher.evaluateInvertedIndex(query);
-        long timeIndex = System.nanoTime() - start;
+        System.out.println("\n--- BOOLEAN SEARCH INTERACTIVE TESTER ---");
+        System.out.println("Available Operators: AND, OR, NOT, ( )");
+        System.out.println("Examples:");
+        System.out.println("  apple OR orange");
+        System.out.println("  ( apple OR orange ) AND NOT potato");
+        System.out.println("Type 'exit' to quit.\n");
 
-        System.out.println("Query: " + query);
-        System.out.println("Matrix Result: " + matrixRes + " | Time: " + timeMatrix + " ns");
-        System.out.println("Index Result: " + indexRes + " | Time: " + timeIndex + " ns");
+        while (true) {
+            System.out.print("Enter Query > ");
+            String query = scanner.nextLine().trim();
+
+            if (query.equalsIgnoreCase("exit")) {
+                System.out.println("Exiting search...");
+                break;
+            }
+            if (query.isEmpty()) continue;
+
+            try {
+                long startMatrix = System.nanoTime();
+                BitSet matrixRes = searcher.evaluateMatrix(query);
+                long timeMatrix = System.nanoTime() - startMatrix;
+
+                long startIndex = System.nanoTime();
+                Set<Integer> indexRes = searcher.evaluateInvertedIndex(query);
+                long timeIndex = System.nanoTime() - startIndex;
+
+                System.out.println("\n[Results]");
+                System.out.println("Matrix Output : " + matrixRes + " (Found in " + timeMatrix / 1000 + " \u00B5s)");
+                System.out.println("Index Output  : " + indexRes + " (Found in " + timeIndex / 1000 + " \u00B5s)\n");
+            } catch (Exception e) {
+                System.out.println("Invalid query syntax. Please try again.\n");
+            }
+        }
+        scanner.close();
     }
 }

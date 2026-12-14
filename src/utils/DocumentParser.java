@@ -1,4 +1,4 @@
-package pr_1;
+package utils;
 
 import javax.xml.stream.XMLInputFactory;
 import javax.xml.stream.XMLStreamConstants;
@@ -8,13 +8,6 @@ import java.io.*;
 
 public interface DocumentParser {
     BufferedReader getReader(File file) throws Exception;
-}
-
-class FB2Parser implements DocumentParser {
-    @Override
-    public BufferedReader getReader(File file) throws Exception {
-        return new BufferedReader(new FB2StreamingReader(file));
-    }
 }
 
 class FB2StreamingReader extends Reader {
